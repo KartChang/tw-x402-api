@@ -146,4 +146,4 @@ app.get("/api/tw/calendar", (req, res) => {
   bad(res, "provide date=YYYY-MM-DD or month=YYYY-MM");
 });
 
-app.listen(PORT, () => console.log(`x402 API on :${PORT} payTo=${PAY_TO} network=${NETWORK} facilitator=${FACILITATOR}`));
+app.listen(PORT, "0.0.0.0", () => console.log(`x402 API on :${PORT} payTo=${PAY_TO} network=${NETWORK} facilitator=${FACILITATOR}`));
