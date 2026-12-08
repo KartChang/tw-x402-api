@@ -12,4 +12,4 @@ services:
       - key: FACILITATOR_URL
         value: https://facilitator.payai.network
       - key: PAY_TO
-        value: "0xAc8503fa926836249a2395Ba3F4114706ccd958b"
+        value: "0xEF120343355D8cf408C786A9959a32A1DDfc890D"

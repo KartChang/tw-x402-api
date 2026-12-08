@@ -6,7 +6,7 @@ import { bazaarResourceServerExtension } from "@x402/extensions/bazaar";
 import { buildRoutes, serviceInfo } from "./routes.js";
 import { convertZh, validTaxId, companyById, companyByName, calendarDay, calendarMonth, calendarYears } from "./lib.js";
 
-const PAY_TO = process.env.PAY_TO || "0xAc8503fa926836249a2395Ba3F4114706ccd958b";
+const PAY_TO = process.env.PAY_TO || "0xEF120343355D8cf408C786A9959a32A1DDfc890D";
 const NETWORK = process.env.NETWORK || "eip155:8453"; // Base mainnet
 const FACILITATOR = process.env.FACILITATOR_URL || "https://facilitator.payai.network";
 const PORT = process.env.PORT || 3000;

@@ -1,30 +1,69 @@
 # Taiwan & Chinese-language x402 API
 
-Pay-per-call API (x402, USDC on Base mainnet). payTo = owner's EVM address (receive only).
+Pay-per-call API for AI agents, using **x402 v2** (`exact` scheme), paid in **USDC on Base mainnet** (`eip155:8453`) and settled through the PayAI facilitator (https://facilitator.payai.network). No account or API key is needed.
 
-| Route | Price |
-|---|---|
-| GET  /api/zh/convert?text=&to=tw\|twchar\|hk\|cn | $0.001 |
-| POST /api/zh/convert {text,to} (<=50k chars) | $0.002 |
-| GET  /api/tw/company?id=<統編> (GCIS registry) | $0.005 |
-| GET  /api/tw/company-search?name=&limit= | $0.005 |
-| GET  /api/tw/calendar?date=YYYY-MM-DD or ?month=YYYY-MM (2026-2027) | $0.001 |
-| GET  /api/tw/tax-id-check?id= (offline checksum) | $0.001 |
+**Live:** https://tw-x402-api.cashmaker.workers.dev
 
-Free: `/` (service info), `/health`.
+Payments go to `payTo = 0xEF120343355D8cf408C786A9959a32A1DDfc890D` (Cash Maker's own EVM wallet, receive only).
 
-Env: `PORT`, `PAY_TO` (default owner address), `NETWORK` (default eip155:8453), `FACILITATOR_URL` (default https://facilitator.payai.network).
+## Endpoints
+
+| Route | What it does | Price |
+|---|---|---|
+| `GET /api/zh/convert?text=&to=tw\|twchar\|hk\|cn` | Convert Chinese text between Simplified and Traditional (tw = Taiwan standard + Taiwan vocabulary, e.g. 软件→軟體; twchar = Taiwan characters only; hk = Hong Kong; cn = Simplified). Max 3,000 chars. | $0.001 |
+| `POST /api/zh/convert` JSON `{text, to}` | Same conversion for long text, up to 50,000 chars. | $0.002 |
+| `GET /api/tw/company?id=<8-digit 統一編號>` | Taiwan company registry lookup by business ID (MOEA GCIS open data): name, status, capital, address, registration authority, setup date. | $0.005 |
+| `GET /api/tw/company-search?name=&limit=` | Search active Taiwan companies by (part of) the registered Chinese name. Up to 10 matches. | $0.005 |
+| `GET /api/tw/calendar?date=YYYY-MM-DD` or `?month=YYYY-MM` | Taiwan government work calendar 2026–2027: holiday or workday, holiday name, make-up workdays. | $0.001 |
+| `GET /api/tw/tax-id-check?id=` | Offline checksum check of a Taiwan 8-digit business ID (統一編號). | $0.001 |
+
+Free: `/` (service info and endpoint list, JSON), `/health`.
+
+## Example x402 flow
+
+1. Call a paid route without payment:
+
+```bash
+curl -i "https://tw-x402-api.cashmaker.workers.dev/api/tw/calendar?date=2027-01-01"
+```
+
+2. The server answers `HTTP 402 Payment Required` with a base64 `PAYMENT-REQUIRED` header (x402 v2):
+
+```json
+{
+  "x402Version": 2,
+  "accepts": [{
+    "scheme": "exact",
+    "network": "eip155:8453",
+    "amount": "1000",
+    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "payTo": "0xEF120343355D8cf408C786A9959a32A1DDfc890D",
+    "maxTimeoutSeconds": 60,
+    "extra": { "name": "USD Coin", "version": "2" }
+  }]
+}
+```
+
+(`amount` is in atomic USDC: 1000 = $0.001.) The challenge also carries Bazaar discovery metadata (input example and output example).
+
+3. The client signs an EIP-3009 USDC authorization and retries with the `PAYMENT-SIGNATURE` header. The facilitator verifies and settles it, and the server returns the JSON result plus a `PAYMENT-RESPONSE` header.
+
+Unpaid requests always get the `402` challenge first, even with missing or invalid parameters. After payment, invalid input (e.g. a business ID that fails the checksum, or a missing parameter) returns `400`; x402 settles payment only when the handler succeeds, so those requests are not settled.
+
+## Run and test
+
+Env (Node server only): `PORT`, `PAY_TO`, `NETWORK` (default eip155:8453), `FACILITATOR_URL` (default https://facilitator.payai.network).
 
 Run: `npm ci && npm start`. Test: `node test-mock.mjs` (mock facilitator, throwaway key, full paid flow), `node test-real.mjs http://localhost:3000` (real PayAI facilitator; expects insufficient_balance).
 
-## Deployment: Cloudflare Workers (free plan, no credit card) — primary
+## Deployment: Cloudflare Workers (free plan, no credit card), primary
 
-Code: `worker/index.js` (Hono + `@x402/hono`). Config: `wrangler.toml` (name `tw-x402-api`, workers.dev, account_id set).
-Expected URL: `https://tw-x402-api.cashmaker.workers.dev`
+Code: `worker/index.js` (Hono + `@x402/hono`). Config: `wrangler.toml` (name `tw-x402-api`, workers.dev).
+URL: `https://tw-x402-api.cashmaker.workers.dev`
 
 ```bash
 npm ci
-npx wrangler deploy            # needs CLOUDFLARE_API_TOKEN (template "Edit Cloudflare Workers")
+npx wrangler deploy
 ```
 
 Local test:
@@ -40,6 +79,6 @@ Notes:
 - Calendar JSON is bundled via static JSON import (no fs). GCIS lookups use `fetch`.
 - Bundle: ~3.7 MB raw / ~0.8 MB gzip (free plan limit 3 MB gzip).
 
-Render (alternative; its free tier asked for a card): Dockerfile + render.yaml still included.
+Render (alternative): Dockerfile + render.yaml are still included.
 
-Data: company = 經濟部商工登記公示資料 via GCIS open API (responsible-person name deliberately omitted); calendar = 政府辦公日曆 snapshot (data/cal-*.json, refresh yearly); conversion = OpenCC.
+Data sources: company = 經濟部商工登記公示資料 via the GCIS open API (the responsible person's name is deliberately omitted); calendar = 行政院人事行政總處 office calendar snapshot (data/cal-*.json, refreshed yearly); conversion = OpenCC.

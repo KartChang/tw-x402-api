@@ -8,7 +8,7 @@ import { convertZh, validTaxId, companyById, companyByName, calendarDay, calenda
 
 // Builds the Hono app (+ x402 resource server) from a config object.
 function build(env) {
-  const PAY_TO = env.PAY_TO || "0xAc8503fa926836249a2395Ba3F4114706ccd958b";
+  const PAY_TO = env.PAY_TO || "0xEF120343355D8cf408C786A9959a32A1DDfc890D";
   const NETWORK = env.NETWORK || "eip155:8453"; // Base mainnet
   const FACILITATOR = env.FACILITATOR_URL || "https://facilitator.payai.network";
 
@@ -94,7 +94,7 @@ let facilitatorSynced = false;
 // later request. Module scope cannot read Workers env vars, so config is fixed here and must match
 // [vars] in wrangler.toml. (For local tests, TEST_FACILITATOR_URL can be injected via wrangler --define.)
 const app = build({
-  PAY_TO: "0xAc8503fa926836249a2395Ba3F4114706ccd958b",
+  PAY_TO: "0xEF120343355D8cf408C786A9959a32A1DDfc890D",
   NETWORK: "eip155:8453",
   FACILITATOR_URL: typeof TEST_FACILITATOR_URL !== "undefined" ? TEST_FACILITATOR_URL : "https://facilitator.payai.network",
 });
