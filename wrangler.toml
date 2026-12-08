@@ -1,0 +1,10 @@
+name = "tw-x402-api"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+
+workers_dev = true
+account_id = "c8a532662958049b3677c7d3ed5dbe16"
+
+# NOTE: the Worker builds the x402 app at module scope (Workers forbid async I/O in global scope and
+# promises cannot cross requests), so it cannot read [vars]. Config is fixed in worker/index.js:
+#   PAY_TO=0xAc8503fa926836249a2395Ba3F4114706ccd958b  NETWORK=eip155:8453  FACILITATOR=https://facilitator.payai.network

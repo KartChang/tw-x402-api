@@ -1,4 +1,5 @@
-import fs from "node:fs";
+import cal2026 from "./data/cal-2026.json" with { type: "json" };
+import cal2027 from "./data/cal-2027.json" with { type: "json" };
 import * as OpenCC from "opencc-js";
 
 // ---------- Traditional / Simplified Chinese ----------
@@ -82,8 +83,7 @@ export async function companyByName(name, limit) {
 
 // ---------- Taiwan calendar ----------
 const cal = {};
-for (const y of [2026, 2027]) {
-  const raw = JSON.parse(fs.readFileSync(new URL(`./data/cal-${y}.json`, import.meta.url)));
+for (const raw of [cal2026, cal2027]) {
   for (const d of raw) {
     const iso = `${d.date.slice(0, 4)}-${d.date.slice(4, 6)}-${d.date.slice(6, 8)}`;
     cal[iso] = { date: iso, weekday: d.week, isHoliday: d.isHoliday, isWorkday: !d.isHoliday, note: d.description || null };

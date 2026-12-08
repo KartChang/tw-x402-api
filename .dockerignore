@@ -3,3 +3,4 @@ node_modules
 chk.*
 test-*.mjs
 .env
+.wrangler
