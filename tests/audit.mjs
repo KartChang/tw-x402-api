@@ -309,7 +309,7 @@ function repo() {
   check("no 64-hex secrets anywhere in git history", !hist.trim(), hist.slice(0, 100));
   const w = fs.readFileSync(path.join(ROOT, "worker/index.js"), "utf8");
   check("payTo in worker/index.js is the expected address", w.includes(PAY_TO) && !/0xAc8503fa/i.test(w));
-  const old = execSync("git grep -il 'ac8503fa926836249a2395Ba3F4114706ccd958b' || true", { cwd: ROOT }).toString().trim();
+  const old = execSync("git grep -il 'ac8503fa926836249a2395Ba3F4114706ccd958b' -- . ':!tests/audit.mjs' || true", { cwd: ROOT }).toString().trim();
   check("old payTo address appears nowhere", !old, old);
 }
 
