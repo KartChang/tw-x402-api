@@ -3,7 +3,7 @@ import { paymentMiddleware, x402ResourceServer } from "@x402/hono";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { bazaarResourceServerExtension } from "@x402/extensions/bazaar";
-import { buildRoutes, serviceInfo } from "../routes.js";
+import { buildRoutes, serviceInfo, openApiDoc } from "../routes.js";
 import { convertZh, validTaxId, companyById, companyByName, calendarDay, calendarMonth, calendarYears } from "../lib.js";
 
 // Builds the Hono app (+ x402 resource server) from a config object.
@@ -19,6 +19,11 @@ function build(env) {
 
   const app = new Hono();
   app.get("/health", (c) => c.json({ ok: true }));
+  app.get("/openapi.json", (c) => c.json(openApiDoc({ routes, origin: new URL(c.req.url).origin })));
+  app.get("/.well-known/x402", (c) => {
+    const origin = new URL(c.req.url).origin;
+    return c.json({ version: 1, resources: Object.keys(routes).map((k) => origin + k.split(" ")[1]).filter((v, i, a) => a.indexOf(v) === i), openapi: origin + "/openapi.json" });
+  });
   app.get("/", (c) => c.json(serviceInfo({ payTo: PAY_TO, network: NETWORK, facilitator: FACILITATOR, routes, calendarYears })));
 
   // Facilitator kinds are synced lazily, inside the first paid request (Workers forbid I/O in global scope,

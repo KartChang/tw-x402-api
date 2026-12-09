@@ -80,3 +80,55 @@ export function serviceInfo({ payTo, network, facilitator, routes, calendarYears
     data: { company: "GCIS 經濟部商工登記公示資料 (government open data)", calendar: `行政院人事行政總處 office calendar ${calendarYears.join(", ")}`, convert: "OpenCC" },
   };
 }
+
+function schemaOf(v) {
+  if (Array.isArray(v)) return { type: "array", items: v.length ? schemaOf(v[0]) : {} };
+  if (v === null || v === undefined) return { type: "object" };
+  if (typeof v === "object") return { type: "object", properties: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, schemaOf(x)])) };
+  if (typeof v === "number") return { type: Number.isInteger(v) ? "integer" : "number" };
+  return { type: typeof v };
+}
+
+// OpenAPI 3.1 document for discovery (x402scan, agents). Paid routes carry x-payment-info + a 402 response.
+export function openApiDoc({ routes, origin }) {
+  const paths = {};
+  for (const [key, r] of Object.entries(routes)) {
+    const [method, path] = key.split(" ");
+    const info = r.extensions?.bazaar?.info || {};
+    const schema = r.extensions?.bazaar?.schema?.properties?.input?.properties || {};
+    const amount = Number(String(r.accepts[0].price).replace("$", "")).toFixed(6);
+    const inSchema = (schema.queryParams || schema.body || { type: "object" });
+    const op = {
+      operationId: (method + path).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""),
+      summary: r.description.split(/[.:(]/)[0].trim().slice(0, 90),
+      description: r.description,
+      "x-payment-info": { price: { mode: "fixed", currency: "USD", amount }, protocols: [{ x402: {} }] },
+      responses: {
+        "200": { description: "Successful response", content: { "application/json": { schema: schemaOf(info.output?.example), example: info.output?.example } } },
+        "402": { description: "Payment Required (x402 v2, USDC on Base)" },
+        "400": { description: "Invalid input" },
+      },
+    };
+    if (method === "GET") {
+      const props = inSchema.properties || {};
+      const req = new Set(inSchema.required || []);
+      op.parameters = Object.entries(props).map(([name, sc]) => ({ name, in: "query", required: req.has(name), description: sc.description, schema: { ...sc } }));
+    } else {
+      op.requestBody = { required: true, content: { "application/json": { schema: { type: "object", ...inSchema }, example: info.input?.body } } };
+    }
+    paths[path] = { ...(paths[path] || {}), [method.toLowerCase()]: op };
+  }
+  paths["/"] = { get: { operationId: "service_info", summary: "Service info and price list", security: [], responses: { "200": { description: "Service info" } } } };
+  paths["/health"] = { get: { operationId: "health_check", summary: "Health check", security: [], responses: { "200": { description: "OK" } } } };
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Taiwan & Chinese-language utilities for AI agents (x402)",
+      version: "1.1.0",
+      description: "Pay-per-call utilities for Taiwan and Chinese text: Simplified/Traditional conversion with Taiwan vocabulary (OpenCC), Taiwan company registry lookup and search (GCIS open data), Taiwan official work calendar (holidays and make-up workdays), and business-ID (統一編號) checksum validation. Payment: x402 v2, USDC on Base.",
+      "x-guidance": "Every /api/* route is paid with x402 (USDC on Base, PayAI facilitator): call it, receive HTTP 402 with a PAYMENT-REQUIRED header, sign the payment and retry. Use GET /api/zh/convert?text=...&to=tw to turn Simplified Chinese into Taiwan Traditional with Taiwan wording; POST /api/zh/convert for long text. Use GET /api/tw/company?id=<8-digit 統一編號> for a registry record, GET /api/tw/company-search?name=<part of Chinese name> to find IDs, GET /api/tw/calendar?date=YYYY-MM-DD to know if a day is a Taiwan holiday or workday, GET /api/tw/tax-id-check?id=<8 digits> for an offline checksum.",
+    },
+    servers: [{ url: origin }],
+    paths,
+  };
+}
