@@ -8,3 +8,11 @@ account_id = "c8a532662958049b3677c7d3ed5dbe16"
 # NOTE: the Worker builds the x402 app at module scope (Workers forbid async I/O in global scope and
 # promises cannot cross requests), so it cannot read [vars]. Config is fixed in worker/index.js:
 #   PAY_TO=0xEF120343355D8cf408C786A9959a32A1DDfc890D  NETWORK=eip155:8453  FACILITATOR=https://facilitator.payai.network
+
+# Our own copy of the Taiwan company registry (built by scripts/build-data.mjs into public/_d/).
+# run_worker_first = true: every request goes through the Worker, so the data files are only ever read
+# internally by the Worker and are never downloadable as a free bulk dump around the paywall.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true

@@ -3,3 +3,5 @@ node_modules
 chk.*
 .env
 .wrangler/
+public/_d/
+data-build/

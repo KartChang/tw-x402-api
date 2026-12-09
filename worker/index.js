@@ -5,7 +5,7 @@ import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { bazaarResourceServerExtension } from "@x402/extensions/bazaar";
 import { buildRoutes, serviceInfo, openApiDoc } from "../routes.js";
-import { convertZh, validTaxId, companyById, companyByName, cleanName, calendarDay, calendarMonth, calendarYears } from "../lib.js";
+import { convertZh, validTaxId, lookupCompany, searchCompanies, cleanName, setDatasetReader, datasetInfo, calendarDay, calendarMonth, calendarYears } from "../lib.js";
 
 // Builds the Hono app (+ x402 resource server) from a config object.
 function build(env) {
@@ -27,13 +27,39 @@ function build(env) {
     exposeHeaders: ["PAYMENT-REQUIRED", "PAYMENT-RESPONSE", "X-PAYMENT-RESPONSE"],
     maxAge: 86400,
   }));
+  // Hand our static data files (bundled in the Worker's assets, never served directly) to the lookup code.
+  const shardCache = new Map();
+  app.use("*", async (c, next) => {
+    const assets = c.env?.ASSETS;
+    if (assets && !datasetInstalled) {
+      setDatasetReader(async (p) => {
+        if (shardCache.has(p)) { const v = shardCache.get(p); shardCache.delete(p); shardCache.set(p, v); return v; }
+        const r = await assets.fetch(new Request(`https://assets.internal/_d/${p}`));
+        const t = r.status === 200 ? await r.text() : null;
+        shardCache.set(p, t);
+        if (shardCache.size > 64) shardCache.delete(shardCache.keys().next().value);
+        return t;
+      });
+      datasetInstalled = true;
+    }
+    await next();
+  });
   // Never leak a stack trace or an HTML 500 to a buyer: always JSON.
   app.onError((err, c) => {
     console.error(err);
     return c.json({ error: "temporary server error, you were not charged" }, 500);
   });
   app.notFound((c) => c.json({ error: "not found", docs: "/openapi.json" }, 404));
-  app.get("/health", (c) => c.json({ ok: true }));
+  app.get("/health", async (c) => {
+    // Free self-check: is our own copy of the registry present, and does a known record resolve from it?
+    let dataset = null, selfTest = null;
+    try {
+      dataset = await datasetInfo();
+      const r = dataset ? await lookupCompany("22099131") : null;
+      selfTest = !!r?.company && r.source.startsWith("own-copy");
+    } catch { selfTest = false; }
+    return c.json({ ok: true, dataset, selfTest });
+  });
   app.get("/openapi.json", (c) => c.json(openApiDoc({ routes, origin: new URL(c.req.url).origin })));
   app.get("/.well-known/x402", (c) => {
     const origin = new URL(c.req.url).origin;
@@ -90,10 +116,10 @@ function build(env) {
     const checksumValid = validTaxId(id);
     if (!checksumValid) return bad(c, "id fails the Taiwan business-ID checksum, so it cannot be a real company (not charged)");
     try {
-      const company = await companyById(id);
+      const r = await lookupCompany(id);
       // Not charged when nothing is found (a 4xx response is never settled).
-      if (!company) return c.json({ id, checksumValid, found: false, error: "no company with this business ID in the registry (not charged)" }, 404);
-      return c.json({ id, checksumValid, found: true, company });
+      if (!r.company) return c.json({ id, checksumValid, found: false, source: r.source, dataAsOf: r.dataAsOf, error: "no company with this business ID in the registry (not charged)" }, 404);
+      return c.json({ id, checksumValid, found: true, company: r.company, source: r.source, dataAsOf: r.dataAsOf, ...(r.attribution ? { attribution: r.attribution } : {}) });
     } catch { return c.json({ error: "registry temporarily unavailable" }, 502); }
   });
   app.get("/api/tw/company-search", async (c) => {
@@ -102,9 +128,10 @@ function build(env) {
     if (name.length < 2 || name.length > 40) return bad(c, "name must be 2-40 chars");
     if (cleanName(name).length < 2) return bad(c, "name must contain at least 2 letters or characters");
     try {
-      const companies = await companyByName(name, limit);
-      if (!companies.length) return c.json({ name, count: 0, companies: [], error: "no active company matches this name (not charged)" }, 404);
-      return c.json({ name, count: companies.length, companies });
+      const r = await searchCompanies(name, limit);
+      const companies = r.companies;
+      if (!companies.length) return c.json({ name, count: 0, companies: [], source: r.source, dataAsOf: r.dataAsOf, error: "no active company matches this name (not charged)" }, 404);
+      return c.json({ name, count: companies.length, companies, source: r.source, dataAsOf: r.dataAsOf, ...(r.attribution ? { attribution: r.attribution } : {}) });
     } catch (e) {
       if (e instanceof RangeError) return bad(c, e.message);
       return c.json({ error: "registry temporarily unavailable (not charged)" }, 502);
@@ -128,6 +155,7 @@ function build(env) {
 }
 
 const MAX_URL = 6000;
+let datasetInstalled = false;
 let facilitatorSynced = false;
 
 // Built once at module (isolate startup) scope, NOT inside a request: the x402 middleware creates

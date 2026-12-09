@@ -1,16 +1,16 @@
 import cal2026 from "./data/cal-2026.json" with { type: "json" };
 import cal2027 from "./data/cal-2027.json" with { type: "json" };
 import * as OpenCC from "opencc-js";
+import { lookupId, searchName, datasetMeta, ATTRIBUTION } from "./dataset.js";
 
 // ---------- Traditional / Simplified Chinese ----------
-const converters = {
-  tw: OpenCC.Converter({ from: "cn", to: "twp" }),   // Simplified -> Traditional (Taiwan phrases)
-  twchar: OpenCC.Converter({ from: "cn", to: "tw" }),// Simplified -> Traditional (Taiwan chars only)
-  hk: OpenCC.Converter({ from: "cn", to: "hk" }),
-  cn: OpenCC.Converter({ from: "tw", to: "cn" }),    // Traditional (any) -> Simplified
-};
+// Built lazily: constructing the OpenCC dictionaries costs hundreds of ms of CPU, which would count against the
+// Worker's 1-second startup limit (a deploy was rejected once for exactly that).
+const converterSpecs = { tw: ["cn", "twp"], twchar: ["cn", "tw"], hk: ["cn", "hk"], cn: ["tw", "cn"] };
+const converters = {};
+const getConverter = (to) => (converters[to] ??= OpenCC.Converter({ from: converterSpecs[to][0], to: converterSpecs[to][1] }));
 export function convertZh(text, to) {
-  const f = typeof to === "string" && Object.hasOwn(converters, to) ? converters[to] : null;
+  const f = typeof to === "string" && Object.hasOwn(converterSpecs, to) ? getConverter(to) : null;
   if (!f) throw new Error("to must be one of: tw, twchar, hk, cn");
   return f(text);
 }
@@ -103,39 +103,94 @@ function shapeMirror(d, taxId) {
     lastChangeDate: ymd(d["最後核准變更日期"]),
   };
 }
-export async function companyById(id) {
+// ---- Our own copy of the official open data (see dataset.js). The Worker installs a reader for its static assets;
+// without one (plain Node, legacy server) the lookups go straight to the live government source and the mirror.
+let readDataset = null;
+export function setDatasetReader(fn) { readDataset = fn; }
+export async function datasetInfo() {
+  if (!readDataset) return null;
+  const m = await datasetMeta(readDataset);
+  return m ? { asOf: m.asOf, rows: m.rows } : null;
+}
+const OWN = "own-copy: MOF 全國營業(稅籍)登記資料集";
+async function ownAsOf() { try { return (await datasetInfo())?.asOf ?? null; } catch { return null; } }
+
+async function liveCompanyById(id) {
+  if (Date.now() >= gcisBlockedUntil) {
+    try {
+      const rows = await gcis("5F64D864-61CB-4D0D-8AD9-492047CC1EA6", `Business_Accounting_NO eq ${id}`, 1, 6000);
+      return { company: rows[0] ? shape(rows[0]) : null, source: "live: GCIS open data API" };
+    } catch { /* fall through to the mirror */ }
+  }
+  return { company: shapeMirror(await ronny(`/show/${id}`), id), source: "live: g0v mirror of GCIS" };
+}
+// Order: our own copy -> live government API -> g0v mirror. Resolves {company|null, source, dataAsOf, attribution}.
+export async function lookupCompany(id) {
   return cached("id:" + id, 3600e3, async () => {
-    if (Date.now() >= gcisBlockedUntil) {
+    let asOf = null, ownOk = false;
+    if (readDataset) {
       try {
-        const rows = await gcis("5F64D864-61CB-4D0D-8AD9-492047CC1EA6", `Business_Accounting_NO eq ${id}`, 1, 6000);
-        return rows[0] ? shape(rows[0]) : null;
-      } catch { /* fall through to the mirror */ }
+        const rec = await lookupId(id, readDataset);
+        asOf = await ownAsOf(); ownOk = true;
+        if (rec) return { company: rec, source: OWN, dataAsOf: asOf, attribution: ATTRIBUTION };
+      } catch { /* dataset unreadable: use the live sources */ }
     }
-    return shapeMirror(await ronny(`/show/${id}`), id);
+    try {
+      const r = await liveCompanyById(id);
+      return { company: r.company, source: r.source, dataAsOf: null };
+    } catch (e) {
+      // Our snapshot says "no such active company" and the live sources are down: answer "not found" (not charged).
+      if (ownOk) return { company: null, source: OWN + " (live sources unavailable)", dataAsOf: asOf, attribution: ATTRIBUTION };
+      throw e;
+    }
   });
 }
+export async function companyById(id) { return (await lookupCompany(id)).company; }
 // Keep only letters, digits and a few name punctuation marks, so user text can never alter the query.
 export function cleanName(name) {
   return String(name).replace(/[^\p{L}\p{N}()（）\-.·]/gu, "");
 }
-export async function companyByName(name, limit) {
+async function liveCompanyByName(safe, limit) {
+  if (Date.now() >= gcisBlockedUntil) {
+    try {
+      const rows = await gcis("6BBA2268-1367-4B42-9CCA-BC17499EBE8C", `Company_Name like ${safe} and Company_Status eq 01`, limit, 12000);
+      return { companies: rows.map(shape), source: "live: GCIS open data API" };
+    } catch { /* fall through to the mirror */ }
+  }
+  const data = await ronny(`/search?q=${encodeURIComponent(safe)}`);
+  if (!Array.isArray(data)) throw new Error("mirror: unexpected reply");
+  return {
+    companies: data
+      .filter((d) => d["公司名稱"] && (d["公司狀況"] ?? d["登記現況"]) === "核准設立")
+      .slice(0, limit)
+      .map((d) => shapeMirror(d, d["統一編號"])),
+    source: "live: g0v mirror of GCIS",
+  };
+}
+// Order: our own copy -> live government API -> g0v mirror. Resolves {companies, source, dataAsOf, attribution}.
+export async function searchCompanies(name, limit) {
   const safe = cleanName(name);
   if (safe.length < 2) throw new RangeError("name must contain at least 2 letters or characters");
   return cached(`n:${safe}:${limit}`, 3600e3, async () => {
-    if (Date.now() >= gcisBlockedUntil) {
+    let asOf = null, ownOk = false;
+    if (readDataset) {
       try {
-        const rows = await gcis("6BBA2268-1367-4B42-9CCA-BC17499EBE8C", `Company_Name like ${safe} and Company_Status eq 01`, limit, 12000);
-        return rows.map(shape);
-      } catch { /* fall through to the mirror */ }
+        const hits = await searchName(safe, limit, readDataset);
+        asOf = await ownAsOf();
+        if (hits && hits.length) return { companies: hits, source: OWN, dataAsOf: asOf, attribution: ATTRIBUTION };
+        ownOk = hits !== null; // null = query too generic for the index, so ask the live sources
+      } catch { /* dataset unreadable: use the live sources */ }
     }
-    const data = await ronny(`/search?q=${encodeURIComponent(safe)}`);
-    if (!Array.isArray(data)) throw new Error("mirror: unexpected reply");
-    return data
-      .filter((d) => d["公司名稱"] && (d["公司狀況"] ?? d["登記現況"]) === "核准設立")
-      .slice(0, limit)
-      .map((d) => shapeMirror(d, d["統一編號"]));
+    try {
+      const r = await liveCompanyByName(safe, limit);
+      return { companies: r.companies, source: r.source, dataAsOf: null };
+    } catch (e) {
+      if (ownOk) return { companies: [], source: OWN + " (live sources unavailable)", dataAsOf: asOf, attribution: ATTRIBUTION };
+      throw e;
+    }
   });
 }
+export async function companyByName(name, limit) { return (await searchCompanies(name, limit)).companies; }
 
 // ---------- Taiwan calendar ----------
 const cal = Object.create(null);

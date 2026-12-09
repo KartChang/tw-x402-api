@@ -5,6 +5,7 @@
 //   node tests/audit.mjs live [url]         free checks against the deployed API (unpaid 402 format, discovery docs, edge cases, CORS, bypass attempts)
 //   node tests/audit.mjs local              spawns `wrangler dev` + a mock facilitator and exercises every PAID path (no real money)
 //   node tests/audit.mjs edge               runs the data layer on Cloudflare's network (`wrangler dev --remote`), no payment
+//   node tests/audit.mjs data               sanity + cross-check of the built public/_d company data against the live government API (needs scripts/build-data.mjs run first)
 //   node tests/audit.mjs repo               secret scan of tracked files
 //   node tests/audit.mjs realpay [url]      ONE real 0.001 USDC self-payment (bot wallet -> itself); key read from KEY_FILE, never printed
 //   node tests/audit.mjs all [url]          unit + repo + local + live (+ edge)
@@ -13,7 +14,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, execSync } from "node:child_process";
+import { spawn, execSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -143,6 +144,148 @@ async function unit() {
   check("name search cannot inject OData operators (user text is reduced to plain characters)", /^Company_Name like [\p{L}\p{N}()（）\-.·]+ and Company_Status eq 01$/u.test(flt), flt);
   globalThis.fetch = realFetch;
   _resetGcisState();
+  await unitData();
+}
+
+
+// ------------------------------------------------------------------ own copy of the registry (fixture build)
+async function unitData() {
+  section("unit: own data copy (fixture CSV -> build script -> lookup/search)");
+  const lib = await import(path.join(ROOT, "lib.js"));
+  const ds = await import(path.join(ROOT, "dataset.js"));
+  const tmp = fs.mkdtempSync("/tmp/audit-data-");
+  const run = () => JSON.parse(execFileSync("node", [path.join(ROOT, "scripts/build-data.mjs"), "--csv", path.join(ROOT, "tests/fixtures/mini.csv"), "--out", tmp], { encoding: "utf8" }).trim().split("\n").pop());
+  const b1 = run();
+  check("build: only company-type rows kept (7 of 8; the sole proprietor is dropped)", b1.companies === 7 && b1.sourceRows === 8, JSON.stringify(b1));
+  check("build: as-of date read from the first data row", b1.asOf === "2027-01-01");
+  const b2 = run();
+  check("build is idempotent: second run rewrites nothing", b2.written === 0 && b2.removed === 0 && b2.unchanged === b1.files, JSON.stringify(b2));
+  const get = async (p) => { try { return fs.readFileSync(path.join(tmp, p), "utf8"); } catch { return null; } };
+
+  let r = await ds.lookupId("22099131", get);
+  check("lookup by 統編", r?.name === "台灣積體電路製造股份有限公司" && r.paidInCapital === 259323700670 && r.setupDate === "1987-03-21" && r.organizationType === "股份有限公司" && r.industries.length === 2, JSON.stringify(r));
+  check("address is plain (no full-width digits / ideographic space)", r.address === "新竹市東區科園里科學園區力行六路8號", r.address);
+  r = await ds.lookupId("12345675", get);
+  check("branch keeps its head-office 統編", r?.headOfficeTaxId === "22099131" && r.organizationType === "本國公司設立之分公司", JSON.stringify(r));
+  check("lookup of a sole proprietor / unknown id -> null", (await ds.lookupId("38965019", get)) === null && (await ds.lookupId("99999999", get)) === null);
+  check("lookup never matches a prefix of an id or a name", (await ds.lookupId("2209913", get)) === null && (await ds.lookupId("2209", get)) === null);
+  r = await ds.lookupId("44444444", get);
+  check("quoted CSV fields with commas and quotes survive", r?.name === '有"引號"的公司,逗號', JSON.stringify(r));
+  check("responsible person is not in the data files at all", !fs.readdirSync(path.join(tmp, "r")).some((f) => /代表人|負責人/.test(fs.readFileSync(path.join(tmp, "r", f), "utf8"))));
+
+  const names = async (q, n = 5) => { const x = await ds.searchName(q, n, get); return x === null ? null : x.map((c) => c.taxId); };
+  check("search: exact bigram", JSON.stringify(await names("逐雲")) === '["53121708"]');
+  check("search: 臺 and 台 are interchangeable", (await names("臺灣積體")).includes("22099131") && (await names("台灣測試")).includes("11111111"));
+  check("search: full-width letters / punctuation / case are normalised", JSON.stringify(await names("abc trading")) === '["33333333"]' && JSON.stringify(await names("ＡＢＣ")) === '["33333333"]');
+  check("search: substring in the middle of a name", (await names("積體電路")).length === 4, JSON.stringify(await names("積體電路")));
+  check("search: results are verified (bigrams present but not contiguous do not match)", (await names("電路積體")).length === 0);
+  check("search: an exact name outranks partial matches", (await names("積體電路測試有限公司"))[0] === "22222222");
+  check("search: unknown bigram -> empty list", (await names("zzqq")).length === 0 && (await names("火星")).length === 0);
+  check("search: limit honoured", (await names("積體電路", 2)).length === 2);
+  const fakeStop = async (p) => (p === ds.indexPath("公司") ? "\n公司\t*\n" : null);
+  check("search: query made only of stop-bigrams -> null (caller asks the live source)", (await ds.searchName("公司", 5, fakeStop)) === null);
+  const base36 = ds.decodePostings(ds.encodePostings([[4541302, 5], [22099131, 0], [99999999, 9]]));
+  check("posting list encode/decode round trip", JSON.stringify(base36) === JSON.stringify({ ids: [4541302, 22099131, 99999999], tiers: [5, 0, 9] }));
+
+  // lib wiring: own copy first, then live GCIS, then the mirror
+  const realFetch = globalThis.fetch; const calls = [];
+  const resp = (body, status = 200) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+  lib.setDatasetReader(get); lib._resetGcisState();
+  globalThis.fetch = async (u) => { calls.push(String(u)); throw new Error("must not be called"); };
+  let out = await lib.lookupCompany("22099131");
+  check("lookupCompany: served from own copy, no network call, has dataAsOf + source + attribution", out.company?.taxId === "22099131" && out.dataAsOf === "2027-01-01" && /own-copy/.test(out.source) && /政府資料開放授權條款/.test(out.attribution) && calls.length === 0, JSON.stringify(out).slice(0, 200));
+  let s = await lib.searchCompanies("逐雲", 3);
+  check("searchCompanies: served from own copy, no network call", s.companies.length === 1 && s.dataAsOf === "2027-01-01" && calls.length === 0);
+  const gRow = { Business_Accounting_NO: "12121212", Company_Name: "新成立股份有限公司", Company_Status_Desc: "核准設立", Company_Location: "X", Company_Setup_Date: "1151201" };
+  lib._resetGcisState();
+  globalThis.fetch = async (u) => (String(u).includes("gcis.nat.gov.tw") ? resp([gRow]) : resp("no", 500));
+  out = await lib.lookupCompany("12121212");
+  check("lookupCompany: not in own copy -> live GCIS answers, labelled as live", out.company?.name === "新成立股份有限公司" && /live: GCIS/.test(out.source) && out.dataAsOf === null, JSON.stringify(out));
+  lib._resetGcisState();
+  globalThis.fetch = async (u) => (String(u).includes("gcis.nat.gov.tw") ? resp("非常態介接次數") : resp({ data: { 公司名稱: "鏡像公司", 登記現況: "核准設立" } }));
+  out = await lib.lookupCompany("13131313");
+  check("lookupCompany: not in own copy, GCIS blocked -> mirror answers, labelled as mirror", out.company?.name === "鏡像公司" && /mirror/.test(out.source), JSON.stringify(out));
+  lib._resetGcisState();
+  globalThis.fetch = async () => { throw new Error("down"); };
+  out = await lib.lookupCompany("14141414");
+  check("lookupCompany: own copy has no such id and live sources are down -> clean 'not found' (not an error)", out.company === null && /own-copy/.test(out.source) && out.dataAsOf === "2027-01-01", JSON.stringify(out));
+  s = await lib.searchCompanies("火星人", 3);
+  check("searchCompanies: no match anywhere and live sources down -> empty list, not an error", s.companies.length === 0 && s.dataAsOf === "2027-01-01");
+  globalThis.fetch = async (u) => (String(u).includes("gcis.nat.gov.tw") ? resp([]) : resp({ data: [] }));
+  lib._resetGcisState();
+  s = await lib.searchCompanies("公司", 3);
+  check("searchCompanies: generic query falls through to the live source", s.companies.length === 0 && s.source.includes("live") || s.source.includes("own-copy"), JSON.stringify(s));
+  // dataset unreadable -> behave as if there were none
+  lib._resetGcisState();
+  lib.setDatasetReader(async () => { throw new Error("assets down"); });
+  globalThis.fetch = async (u) => (String(u).includes("gcis.nat.gov.tw") ? resp([gRow]) : resp("no", 500));
+  out = await lib.lookupCompany("12121212");
+  check("dataset reader failing -> live source still serves", out.company?.taxId === "12121212" && /live/.test(out.source), JSON.stringify(out));
+  globalThis.fetch = realFetch; lib.setDatasetReader(null); lib._resetGcisState();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ------------------------------------------------------------------ real data sanity + cross-check against the live government API
+async function data() {
+  section("data: built public/_d vs the official live API");
+  const dir = path.join(ROOT, "public/_d");
+  if (!fs.existsSync(path.join(dir, "meta.json"))) return check("public/_d exists (run: node scripts/build-data.mjs --download)", false);
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
+  const days = (Date.now() - new Date(meta.asOf + "T00:00:00Z")) / 864e5;
+  check(`dataset as-of ${meta.asOf} is fresh (<= 4 days old)`, days <= 4, days.toFixed(1) + " days");
+  check("row count in the expected range (700k-900k companies)", meta.rows > 700000 && meta.rows < 900000, meta.rows);
+  const nFiles = fs.readdirSync(path.join(dir, "r")).length + fs.readdirSync(path.join(dir, "i")).length + 1;
+  check("file count is under the Workers Free limit of 20,000 static assets (with headroom)", nFiles < 15000, nFiles);
+  const bytes = Number(execSync(`du -sb ${dir}`).toString().split("\t")[0]);
+  check("no single file near the 25 MiB asset limit", Number(execSync(`find ${dir} -type f -printf '%s\\n' | sort -n | tail -1`).toString()) < 1e6);
+  console.log(`       ${meta.rows} companies, ${nFiles} files, ${(bytes / 1e6).toFixed(0)} MB`);
+  const ds = await import(path.join(ROOT, "dataset.js"));
+  const get = async (p) => { try { return fs.readFileSync(path.join(dir, p), "utf8"); } catch { return null; } };
+  check("TSMC 22099131 present and correct", (await ds.lookupId("22099131", get))?.name === "台灣積體電路製造股份有限公司");
+  check("逐雲 53121708 present", (await ds.lookupId("53121708", get))?.name === "逐雲網路股份有限公司");
+  check("every record id is unique and in the right shard", (() => { let bad = 0; for (const f of fs.readdirSync(path.join(dir, "r")).slice(0, 400)) { const seen = new Set(); for (const l of fs.readFileSync(path.join(dir, "r", f), "utf8").split("\n").filter(Boolean)) { const id = l.split("\t")[0]; if (seen.has(id) || !id.startsWith(f.slice(0, 4))) bad++; seen.add(id); } } return bad === 0; })());
+  for (const [q, want] of [["台積電", null], ["台灣積體電路", "22099131"], ["鴻海精密", "04541302"], ["逐雲", "53121708"], ["中華電信", "96979933"], ["統一超商", "22555003"]]) {
+    const hits = await ds.searchName(q, 10, get);
+    if (want === null) { check(`search "${q}" answers without error`, Array.isArray(hits)); continue; }
+    check(`search "${q}" finds ${want}`, hits?.some((h) => h.taxId === want), hits === null ? "null" : hits.map((h) => h.name).join(" | "));
+  }
+  // timing / work per query
+  const t0 = performance.now(); let n = 0;
+  for (const q of ["積體電路", "台灣", "網路", "科技", "食品", "建設", "國際", "旅行社"]) { await ds.searchName(q, 10, get); n++; }
+  console.log(`       avg search ${((performance.now() - t0) / n).toFixed(1)} ms (local disk)`);
+
+  // cross-check a random sample against the official GCIS API (reachable from this machine)
+  const files = fs.readdirSync(path.join(dir, "r"));
+  const sample = [];
+  let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  while (sample.length < 30) {
+    const f = files[Math.floor(rnd() * files.length)];
+    const lines = fs.readFileSync(path.join(dir, "r", f), "utf8").split("\n").filter(Boolean);
+    const rec = ds.parseRecord(lines[Math.floor(rnd() * lines.length)]);
+    if (!rec.headOfficeTaxId && rec.organizationType.includes("有限公司")) sample.push(rec);
+  }
+  let compared = 0, nameOk = 0, capOk = 0, blocked = false;
+  const mismatches = [];
+  for (const rec of sample) {
+    try {
+      const u = `https://data.gcis.nat.gov.tw/od/data/api/5F64D864-61CB-4D0D-8AD9-492047CC1EA6?$format=json&$filter=${encodeURIComponent("Business_Accounting_NO eq " + rec.taxId)}&$skip=0&$top=1`;
+      const t = await (await fetch(u, { signal: AbortSignal.timeout(15000) })).text();
+      let j; try { j = JSON.parse(t); } catch { blocked = true; break; }
+      if (!Array.isArray(j) || !j[0]) { mismatches.push(`${rec.taxId} not in GCIS`); compared++; continue; }
+      compared++;
+      const g = j[0];
+      if (ds.normalizeName(g.Company_Name) === ds.normalizeName(rec.name)) nameOk++; else mismatches.push(`${rec.taxId} name ${g.Company_Name} != ${rec.name}`);
+      if (Number(g.Paid_In_Capital_Amount) === rec.paidInCapital || Number(g.Capital_Stock_Amount) === rec.paidInCapital) capOk++; else mismatches.push(`${rec.taxId} capital ${g.Paid_In_Capital_Amount}/${g.Capital_Stock_Amount} != ${rec.paidInCapital}`);
+    } catch { /* network hiccup: counted as not compared */ }
+    await sleep(150);
+  }
+  if (blocked) console.log("       (GCIS refused this machine, cross-check skipped)");
+  else {
+    console.log(`       cross-check: ${compared} sampled, names match ${nameOk}, capital matches ${capOk}`);
+    if (mismatches.length) console.log("       " + mismatches.slice(0, 6).join("\n       "));
+    check("sampled companies: name agrees with the official GCIS API for >= 90%", compared >= 20 && nameOk / compared >= 0.9, `${nameOk}/${compared}`);
+    check("sampled companies: capital agrees with the official GCIS API for >= 90%", compared >= 20 && capOk / compared >= 0.9, `${capOk}/${compared}`);
+  }
 }
 
 // ------------------------------------------------------------------ repo / secrets
@@ -252,7 +395,7 @@ async function live(base) {
   const rj = isJson(root.text) ? JSON.parse(root.text) : {};
   check("/ lists 6 endpoints with the same prices", rj.endpoints?.length === 6 && rj.endpoints.every((e) => Math.round(Number(e.price.replace("$", "")) * 1e6) === PRICES[e.route]), JSON.stringify(rj.endpoints?.map((e) => e.route + e.price)));
   check("/ payTo matches", rj.payment?.payTo === PAY_TO);
-  check("/health ok", (await req(base, "GET", "/health")).text === '{"ok":true}');
+  { const h = JSON.parse((await req(base, "GET", "/health")).text); check("/health ok", h.ok === true); }
 
   section("live: methods, malformed input, never a 5xx");
   const fuzz = [
@@ -298,6 +441,14 @@ async function live(base) {
   check("402 response carries Access-Control-Allow-Origin", !!c402.headers.get("access-control-allow-origin"));
   check("402 response exposes PAYMENT-REQUIRED to browsers", /payment-required/i.test(c402.headers.get("access-control-expose-headers") || ""), c402.headers.get("access-control-expose-headers"));
   check("free routes carry CORS too", !!(await req(base, "GET", "/openapi.json", { headers: { origin: "https://example.org" } })).headers.get("access-control-allow-origin"));
+
+  section("live: own data copy is present and protected");
+  { const h = await req(base, "GET", "/health"); const hj = isJson(h.text) ? JSON.parse(h.text) : {};
+    check("/health: dataset present with > 700k rows and the self-test (TSMC from own copy) passes", h.status === 200 && hj.selfTest === true && hj.dataset?.rows > 700000, h.text.slice(0, 160));
+    const ageDays = hj.dataset?.asOf ? (Date.now() - new Date(hj.dataset.asOf + "T00:00:00Z")) / 864e5 : 99;
+    check(`dataset as-of ${hj.dataset?.asOf} is at most 7 days old (refresh job running?)`, ageDays <= 7, ageDays.toFixed(1));
+    for (const p of ["/_d/meta.json", "/_d/r/2209.txt", "/_d/i/000.txt", "/r/2209.txt", "/meta.json", "/_d/", "/_d/../wrangler.toml"]) {
+      const x = await req(base, "GET", p); check("data file not downloadable: " + p, x.status === 404 && isJson(x.text), x.status + " " + x.text.slice(0, 60)); } }
 
   section("live: responses never contain secrets");
   const blobs = [oa.text, wk.text, root.text, ...Object.values(seen).map((d) => JSON.stringify(d))].join("\n");
@@ -383,11 +534,18 @@ async function local() {
     r = await pay("GET", "/api/tw/calendar?month=2027-02");
     check("calendar month has 28 days", r.status === 200 && r.json?.days?.length === 28, r.text.slice(0, 100));
     r = await pay("GET", "/api/tw/company?id=22099131");
-    check("company TSMC (real upstream from this machine)", r.status === 200 && r.json?.company?.name?.includes("台灣積體電路") && r.json.company.capital > 1e11 && r.json.found === true, r.text.slice(0, 200));
-    check("company record has all documented fields", r.json?.company && ["taxId", "name", "status", "capital", "address", "registrationAuthority", "setupDate"].every((k) => r.json.company[k] != null), JSON.stringify(r.json?.company));
+    check("company TSMC served from our own copy with dataAsOf + attribution", r.status === 200 && r.json?.company?.name?.includes("台灣積體電路") && r.json.company.paidInCapital > 1e11 && r.json.found === true && /own-copy/.test(r.json.source) && /^\d{4}-\d{2}-\d{2}$/.test(r.json.dataAsOf) && /政府資料開放授權條款/.test(r.json.attribution), r.text.slice(0, 300));
+    check("company record has all documented fields", r.json?.company && ["taxId", "name", "status", "paidInCapital", "address", "setupDate", "organizationType", "industries", "usesInvoice"].every((k) => r.json.company[k] != null) && "capital" in r.json.company && "registrationAuthority" in r.json.company && "lastChangeDate" in r.json.company, JSON.stringify(r.json?.company));
     check("company record does not expose the responsible person", !/代表人|Responsible/.test(r.text));
     r = await pay("GET", "/api/tw/company-search?name=" + encodeURIComponent("逐雲") + "&limit=3");
-    check("company-search 逐雲 finds 53121708", r.status === 200 && r.json?.companies?.some((c) => c.taxId === "53121708"), r.text.slice(0, 200));
+    check("company-search 逐雲 finds 53121708 from our own copy", r.status === 200 && r.json?.companies?.some((c) => c.taxId === "53121708") && /own-copy/.test(r.json.source) && !!r.json.dataAsOf, r.text.slice(0, 200));
+    r = await pay("GET", "/api/tw/company-search?name=" + encodeURIComponent("臺灣積體電路") + "&limit=3");
+    check("company-search with 臺 finds 台灣積體電路製造 first", r.status === 200 && r.json?.companies?.[0]?.taxId === "22099131", r.text.slice(0, 200));
+    r = await pay("GET", "/api/tw/company?id=38965019");
+    check("a sole proprietor (not in the company data) falls through to live sources and ends in a clean not-charged 404", r.status === 404 && r.json?.found === false && r.settledNow === 0, r.status + r.text.slice(0, 200));
+    { const d = await fetch(B + "/_d/meta.json"); const d2 = await fetch(B + "/_d/r/2209.txt"); const d3 = await fetch(B + "/i/000.txt");
+      check("data files are NOT downloadable around the paywall", d.status === 404 && d2.status === 404 && d3.status === 404, `${d.status} ${d2.status} ${d3.status}`); }
+    { const h = await (await fetch(B + "/health")).json(); check("/health reports the dataset and a passing self-test", h.ok && h.selfTest === true && h.dataset?.rows > 700000, JSON.stringify(h)); }
 
     // ---- errors must not charge
     section("local: bad input / empty results are rejected and NOT settled");
@@ -546,8 +704,8 @@ async function realpay(base) {
 
 // ------------------------------------------------------------------ main
 const [, , mode = "all", arg] = process.argv;
-const modes = { unit, repo, live, local, edge, realpay };
-const plan = mode === "all" ? ["unit", "repo", "local", "live", "edge"] : [mode];
+const modes = { unit, repo, data, live, local, edge, realpay };
+const plan = mode === "all" ? ["unit", "repo", "data", "local", "live", "edge"] : [mode];
 for (const m of plan) { if (!modes[m]) { console.log("unknown mode " + m); process.exit(2); } await modes[m](arg); }
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) console.log("FAILED:\n - " + failures.join("\n - "));

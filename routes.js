@@ -29,22 +29,22 @@ const routes = {
   },
   "GET /api/tw/company": {
     accepts: accepts("$0.005"),
-    description: "Look up a Taiwan company by 8-digit business ID (統一編號) from the official government registry (GCIS open data): name, status, capital, address, registration authority, setup date. Includes checksum validity.",
+    description: "Look up a Taiwan company by 8-digit business ID (統一編號) from an own copy of the official 財政部 全國營業(稅籍)登記資料集 (updated daily; falls back to the live GCIS registry if the ID is not in the copy): name, organization type, paid-in capital, address, setup date, industries, invoice status, head-office ID for branches. The response says which source answered and the data as-of date (dataAsOf). Not-found answers are free (404). Includes checksum validity.",
     mimeType: "application/json",
     extensions: declareDiscoveryExtension({
       input: { id: "22099131" },
       inputSchema: { properties: { id: str("8-digit Taiwan business ID (統一編號)", "22099131") }, required: ["id"] },
-      output: { example: { id: "22099131", checksumValid: true, found: true, company: { taxId: "22099131", name: "台灣積體電路製造股份有限公司", status: "核准設立", capital: 280500000000, address: "新竹科學園區新竹市力行六路8號", setupDate: "1987-02-21" } } },
+      output: { example: { id: "22099131", checksumValid: true, found: true, company: { taxId: "22099131", name: "台灣積體電路製造股份有限公司", status: "營業中", organizationType: "股份有限公司", paidInCapital: 259323700670, address: "新竹市東區科園里科學園區力行六路8號", setupDate: "1987-03-21", usesInvoice: true, industries: [{ code: "261199", name: "其他積體電路製造" }] }, source: "own-copy: MOF 全國營業(稅籍)登記資料集", dataAsOf: "2026-12-09" } },
     }),
   },
   "GET /api/tw/company-search": {
     accepts: accepts("$0.005"),
-    description: "Search active Taiwan companies by (part of) the registered Chinese name from the official GCIS registry. Returns up to 10 matches with business ID, name, capital, address and setup date.",
+    description: "Search active Taiwan companies by (part of) the registered Chinese name (臺/台 and full/half-width are treated alike) from an own copy of the official 財政部 全國營業(稅籍)登記資料集, updated daily, with live GCIS as fallback. Returns up to 10 matches (largest companies first) with business ID, name, paid-in capital, address, setup date and industries, plus the source and the data as-of date. No match is a free 404.",
     mimeType: "application/json",
     extensions: declareDiscoveryExtension({
       input: { name: "逐雲", limit: "5" },
       inputSchema: { properties: { name: str("Part of the registered Chinese company name", "逐雲"), limit: str("Max results 1-10, default 5", "5") }, required: ["name"] },
-      output: { example: { name: "逐雲", count: 1, companies: [{ taxId: "53121708", name: "逐雲網路股份有限公司", status: "核准設立" }] } },
+      output: { example: { name: "逐雲", count: 1, companies: [{ taxId: "53121708", name: "逐雲網路股份有限公司", status: "營業中", organizationType: "股份有限公司", paidInCapital: 100000 }], source: "own-copy: MOF 全國營業(稅籍)登記資料集", dataAsOf: "2026-12-09" } },
     }),
   },
   "GET /api/tw/calendar": {
@@ -77,7 +77,7 @@ export function serviceInfo({ payTo, network, facilitator, routes, calendarYears
     service: "Taiwan & Chinese-language utilities for AI agents (x402)",
     payment: { protocol: "x402", network, asset: "USDC", payTo, facilitator },
     endpoints: Object.entries(routes).map(([k, v]) => ({ route: k, price: v.accepts[0].price, description: v.description })),
-    data: { company: "GCIS 經濟部商工登記公示資料 (government open data)", calendar: `行政院人事行政總處 office calendar ${calendarYears.join(", ")}`, convert: "OpenCC" },
+    data: { company: "財政部財政資訊中心 全國營業(稅籍)登記資料集 (own copy, updated daily; 政府資料開放授權條款－第1版) with live GCIS 經濟部商工登記公示資料 as fallback", calendar: `行政院人事行政總處 office calendar ${calendarYears.join(", ")}`, convert: "OpenCC" },
   };
 }
 
@@ -125,7 +125,7 @@ export function openApiDoc({ routes, origin }) {
     info: {
       title: "Taiwan & Chinese-language utilities for AI agents (x402)",
       version: "1.1.0",
-      description: "Pay-per-call utilities for Taiwan and Chinese text: Simplified/Traditional conversion with Taiwan vocabulary (OpenCC), Taiwan company registry lookup and search (GCIS open data), Taiwan official work calendar (national holidays and make-up days off), and business-ID (統一編號) checksum validation. Payment: x402 v2, USDC on Base.",
+      description: "Pay-per-call utilities for Taiwan and Chinese text: Simplified/Traditional conversion with Taiwan vocabulary (OpenCC), Taiwan company registry lookup and search (own daily copy of the MOF business tax registry open data), Taiwan official work calendar (national holidays and make-up days off), and business-ID (統一編號) checksum validation. Payment: x402 v2, USDC on Base.",
       "x-guidance": "Every /api/* route is paid with x402 (USDC on Base, PayAI facilitator): call it, receive HTTP 402 with a PAYMENT-REQUIRED header, sign the payment and retry. Use GET /api/zh/convert?text=...&to=tw to turn Simplified Chinese into Taiwan Traditional with Taiwan wording; POST /api/zh/convert for long text. Use GET /api/tw/company?id=<8-digit 統一編號> for a registry record, GET /api/tw/company-search?name=<part of Chinese name> to find IDs, GET /api/tw/calendar?date=YYYY-MM-DD to know if a day is a Taiwan holiday or workday, GET /api/tw/tax-id-check?id=<8 digits> for an offline checksum.",
     },
     servers: [{ url: origin }],
