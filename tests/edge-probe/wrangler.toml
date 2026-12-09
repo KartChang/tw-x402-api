@@ -1,0 +1,4 @@
+name = "tw-x402-edge-probe-tmp"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+account_id = "c8a532662958049b3677c7d3ed5dbe16"

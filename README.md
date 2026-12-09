@@ -10,11 +10,11 @@ Payments go to `payTo = 0xEF120343355D8cf408C786A9959a32A1DDfc890D` (Cash Maker'
 
 | Route | What it does | Price |
 |---|---|---|
-| `GET /api/zh/convert?text=&to=tw\|twchar\|hk\|cn` | Convert Chinese text between Simplified and Traditional (tw = Taiwan standard + Taiwan vocabulary, e.g. 软件→軟體; twchar = Taiwan characters only; hk = Hong Kong; cn = Simplified). Max 3,000 chars. | $0.001 |
+| `GET /api/zh/convert?text=&to=tw\|twchar\|hk\|cn` | Convert Chinese text between Simplified and Traditional (tw = Taiwan standard + Taiwan vocabulary, e.g. 软件→軟體; twchar = Taiwan characters only; hk = Hong Kong; cn = Simplified). Max 3,000 chars (the GET URL is limited to 6,000 characters, about 600 CJK characters once percent-encoded; use POST for longer text). | $0.001 |
 | `POST /api/zh/convert` JSON `{text, to}` | Same conversion for long text, up to 50,000 chars. | $0.002 |
 | `GET /api/tw/company?id=<8-digit 統一編號>` | Taiwan company registry lookup by business ID (MOEA GCIS open data): name, status, capital, address, registration authority, setup date. | $0.005 |
 | `GET /api/tw/company-search?name=&limit=` | Search active Taiwan companies by (part of) the registered Chinese name. Up to 10 matches. | $0.005 |
-| `GET /api/tw/calendar?date=YYYY-MM-DD` or `?month=YYYY-MM` | Taiwan government work calendar 2026–2027: holiday or workday, holiday name, make-up workdays. | $0.001 |
+| `GET /api/tw/calendar?date=YYYY-MM-DD` or `?month=YYYY-MM` | Taiwan government work calendar 2026–2027: holiday or workday, holiday name, make-up days off (補假). There are no make-up workdays (補班) in 2026–2027. | $0.001 |
 | `GET /api/tw/tax-id-check?id=` | Offline checksum check of a Taiwan 8-digit business ID (統一編號). | $0.001 |
 
 Free: `/` (service info and endpoint list, JSON), `/health`.

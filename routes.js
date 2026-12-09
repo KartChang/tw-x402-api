@@ -8,7 +8,7 @@ const str = (description, example) => ({ type: "string", description, example })
 const routes = {
   "GET /api/zh/convert": {
     accepts: accepts("$0.001"),
-    description: "Convert Chinese text between Simplified and Traditional. to=tw gives Taiwan-standard Traditional with Taiwan vocabulary (软件→軟體); to=cn gives Simplified. Max 3000 chars.",
+    description: "Convert Chinese text between Simplified and Traditional. to=tw gives Taiwan-standard Traditional with Taiwan vocabulary (软件→軟體); to=cn gives Simplified. Max 3000 chars (the GET URL is limited to 6,000 characters, about 600 CJK characters once percent-encoded; use POST for longer text).",
     mimeType: "application/json",
     extensions: declareDiscoveryExtension({
       input: { text: "软件工程师在台湾使用鼠标", to: "tw" },
@@ -49,7 +49,7 @@ const routes = {
   },
   "GET /api/tw/calendar": {
     accepts: accepts("$0.001"),
-    description: "Taiwan official work calendar (2026-2027): is a date a holiday or workday, with holiday name, incl. make-up workdays and national holidays. Query date=YYYY-MM-DD, or month=YYYY-MM for the full month.",
+    description: "Taiwan official work calendar (2026-2027): is a date a holiday or workday, with holiday name, national holidays and make-up days off (補假). The government abolished make-up workdays (補班) from 2026, so a weekend day is never a workday in this range. Query date=YYYY-MM-DD, or month=YYYY-MM for the full month.",
     mimeType: "application/json",
     extensions: declareDiscoveryExtension({
       input: { date: "2027-01-01" },
@@ -125,7 +125,7 @@ export function openApiDoc({ routes, origin }) {
     info: {
       title: "Taiwan & Chinese-language utilities for AI agents (x402)",
       version: "1.1.0",
-      description: "Pay-per-call utilities for Taiwan and Chinese text: Simplified/Traditional conversion with Taiwan vocabulary (OpenCC), Taiwan company registry lookup and search (GCIS open data), Taiwan official work calendar (holidays and make-up workdays), and business-ID (統一編號) checksum validation. Payment: x402 v2, USDC on Base.",
+      description: "Pay-per-call utilities for Taiwan and Chinese text: Simplified/Traditional conversion with Taiwan vocabulary (OpenCC), Taiwan company registry lookup and search (GCIS open data), Taiwan official work calendar (national holidays and make-up days off), and business-ID (統一編號) checksum validation. Payment: x402 v2, USDC on Base.",
       "x-guidance": "Every /api/* route is paid with x402 (USDC on Base, PayAI facilitator): call it, receive HTTP 402 with a PAYMENT-REQUIRED header, sign the payment and retry. Use GET /api/zh/convert?text=...&to=tw to turn Simplified Chinese into Taiwan Traditional with Taiwan wording; POST /api/zh/convert for long text. Use GET /api/tw/company?id=<8-digit 統一編號> for a registry record, GET /api/tw/company-search?name=<part of Chinese name> to find IDs, GET /api/tw/calendar?date=YYYY-MM-DD to know if a day is a Taiwan holiday or workday, GET /api/tw/tax-id-check?id=<8 digits> for an offline checksum.",
     },
     servers: [{ url: origin }],

@@ -1,10 +1,11 @@
 import { Hono } from "hono";
+import { cors } from "hono/cors";
 import { paymentMiddleware, x402ResourceServer } from "@x402/hono";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { bazaarResourceServerExtension } from "@x402/extensions/bazaar";
 import { buildRoutes, serviceInfo, openApiDoc } from "../routes.js";
-import { convertZh, validTaxId, companyById, companyByName, calendarDay, calendarMonth, calendarYears } from "../lib.js";
+import { convertZh, validTaxId, companyById, companyByName, cleanName, calendarDay, calendarMonth, calendarYears } from "../lib.js";
 
 // Builds the Hono app (+ x402 resource server) from a config object.
 function build(env) {
@@ -18,6 +19,20 @@ function build(env) {
     .registerExtension(bazaarResourceServerExtension);
 
   const app = new Hono();
+  // Browser-based agents need CORS (and must be able to read the x402 headers). Preflight never reaches the paywall.
+  app.use("*", cors({
+    origin: "*",
+    allowMethods: ["GET", "POST", "OPTIONS"],
+    allowHeaders: ["Content-Type", "PAYMENT-SIGNATURE", "X-PAYMENT", "Authorization"],
+    exposeHeaders: ["PAYMENT-REQUIRED", "PAYMENT-RESPONSE", "X-PAYMENT-RESPONSE"],
+    maxAge: 86400,
+  }));
+  // Never leak a stack trace or an HTML 500 to a buyer: always JSON.
+  app.onError((err, c) => {
+    console.error(err);
+    return c.json({ error: "temporary server error, you were not charged" }, 500);
+  });
+  app.notFound((c) => c.json({ error: "not found", docs: "/openapi.json" }, 404));
   app.get("/health", (c) => c.json({ ok: true }));
   app.get("/openapi.json", (c) => c.json(openApiDoc({ routes, origin: new URL(c.req.url).origin })));
   app.get("/.well-known/x402", (c) => {
@@ -26,13 +41,26 @@ function build(env) {
   });
   app.get("/", (c) => c.json(serviceInfo({ payTo: PAY_TO, network: NETWORK, facilitator: FACILITATOR, routes, calendarYears })));
 
+  // The x402 challenge echoes the full request URL inside the PAYMENT-REQUIRED header, and header blocks over ~16 KB
+  // are rejected by common HTTP clients (Node/undici: "Headers Overflow"). So refuse very long URLs up front with a
+  // clear message instead of handing the buyer an unreadable 402. Long text belongs in POST /api/zh/convert.
+  app.use("/api/*", async (c, next) => {
+    if (c.req.url.length > MAX_URL) return c.json({ error: `request URL longer than ${MAX_URL} characters; use POST /api/zh/convert with a JSON body for long text` }, 414);
+    await next();
+  });
+
   // Facilitator kinds are synced lazily, inside the first paid request (Workers forbid I/O in global scope,
   // and a promise created by one request can't be awaited by another). Cache the /supported response
   // per isolate so later cold instances don't refetch.
   app.use("/api/*", async (c, next) => {
     if (!facilitatorSynced) {
-      await resourceServer.initialize();
-      facilitatorSynced = true;
+      try {
+        await resourceServer.initialize();
+        facilitatorSynced = true;
+      } catch (e) {
+        console.error("facilitator sync failed", e);
+        return c.json({ error: "payment facilitator temporarily unavailable, try again shortly" }, 503);
+      }
     }
     await next();
   });
@@ -63,17 +91,24 @@ function build(env) {
     if (!checksumValid) return bad(c, "id fails the Taiwan business-ID checksum, so it cannot be a real company (not charged)");
     try {
       const company = await companyById(id);
-      return c.json({ id, checksumValid, found: !!company, company });
+      // Not charged when nothing is found (a 4xx response is never settled).
+      if (!company) return c.json({ id, checksumValid, found: false, error: "no company with this business ID in the registry (not charged)" }, 404);
+      return c.json({ id, checksumValid, found: true, company });
     } catch { return c.json({ error: "registry temporarily unavailable" }, 502); }
   });
   app.get("/api/tw/company-search", async (c) => {
     const name = String(c.req.query("name") || "").trim();
     const limit = Math.min(10, Math.max(1, parseInt(c.req.query("limit"), 10) || 5));
     if (name.length < 2 || name.length > 40) return bad(c, "name must be 2-40 chars");
+    if (cleanName(name).length < 2) return bad(c, "name must contain at least 2 letters or characters");
     try {
       const companies = await companyByName(name, limit);
+      if (!companies.length) return c.json({ name, count: 0, companies: [], error: "no active company matches this name (not charged)" }, 404);
       return c.json({ name, count: companies.length, companies });
-    } catch { return c.json({ error: "registry temporarily unavailable" }, 502); }
+    } catch (e) {
+      if (e instanceof RangeError) return bad(c, e.message);
+      return c.json({ error: "registry temporarily unavailable (not charged)" }, 502);
+    }
   });
   app.get("/api/tw/calendar", (c) => {
     const date = c.req.query("date");
@@ -92,6 +127,7 @@ function build(env) {
   return app;
 }
 
+const MAX_URL = 6000;
 let facilitatorSynced = false;
 
 // Built once at module (isolate startup) scope, NOT inside a request: the x402 middleware creates
