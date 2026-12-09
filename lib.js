@@ -131,7 +131,7 @@ export async function companyByName(name, limit) {
     const data = await ronny(`/search?q=${encodeURIComponent(safe)}`);
     if (!Array.isArray(data)) throw new Error("mirror: unexpected reply");
     return data
-      .filter((d) => d["公司名稱"] && d["公司狀況"] === "核准設立")
+      .filter((d) => d["公司名稱"] && (d["公司狀況"] ?? d["登記現況"]) === "核准設立")
       .slice(0, limit)
       .map((d) => shapeMirror(d, d["統一編號"]));
   });
